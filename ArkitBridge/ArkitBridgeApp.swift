@@ -1,0 +1,54 @@
+import SwiftUI
+
+@main
+struct ArkitBridgeApp: App {
+    @StateObject private var model = AppModel()
+
+    var body: some Scene {
+        WindowGroup { ContentView().environmentObject(model) }
+    }
+}
+
+final class AppModel: ObservableObject {
+    static let port: UInt16 = 8765
+
+    @Published var status = "Starting…"
+    @Published var client = false
+    @Published var fps = 0
+    @Published var body = false
+
+    let server = BridgeServer(port: AppModel.port)
+    lazy var sensors = SensorSession(server: server)
+
+    init() {
+        server.onClientChange = { [weak self] v in DispatchQueue.main.async { self?.client = v } }
+        server.onConnect = { [weak self] in
+            guard let self else { return }
+            self.server.send(self.sensors.helloMessage(), text: true) {}
+        }
+        sensors.onStatus = { [weak self] s in DispatchQueue.main.async { self?.status = s } }
+        sensors.onFPS = { [weak self] f, b in DispatchQueue.main.async { self?.fps = f; self?.body = b } }
+        do { try server.start() } catch { status = "Server error: \(error.localizedDescription)" }
+        sensors.start()
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+}
+
+struct ContentView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Text("ARKit Bridge").font(.largeTitle.bold())
+            Text(model.status).multilineTextAlignment(.center).foregroundStyle(.secondary)
+            Label(model.client ? "Computer connected" : "Waiting for a computer on USB", systemImage: model.client ? "cable.connector" : "cable.connector.slash")
+                .foregroundStyle(model.client ? .green : .orange)
+            if model.client {
+                Text("\(model.fps) fps · body \(model.body ? "tracked" : "not found")").monospacedDigit()
+            }
+            Text("Point the back camera at a person.\nOn the computer: iproxy \(AppModel.port) \(AppModel.port)")
+                .font(.footnote).multilineTextAlignment(.center).foregroundStyle(.secondary)
+        }
+        .padding(28)
+    }
+}

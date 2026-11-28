@@ -1,0 +1,6 @@
+build/
+Payload/
+*.ipa
+*.ipa.sha256
+xcuserdata/
+.DS_Store

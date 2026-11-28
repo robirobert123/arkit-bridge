@@ -1,0 +1,78 @@
+import Foundation
+import Network
+
+/// WebSocket server bound to the loopback interface only.
+/// It is reachable from a computer over USB (usbmuxd / `iproxy`), never from Wi-Fi.
+final class BridgeServer {
+    let port: UInt16
+    var onConnect: (() -> Void)?
+    var onClientChange: ((Bool) -> Void)?
+
+    private let queue = DispatchQueue(label: "bridge.server")
+    private var listener: NWListener?
+    private var connection: NWConnection?
+    private let lock = NSLock()
+    private var _hasClient = false
+
+    init(port: UInt16) { self.port = port }
+
+    var hasClient: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _hasClient
+    }
+
+    func start() throws {
+        let params = NWParameters.tcp
+        let ws = NWProtocolWebSocket.Options()
+        ws.autoReplyPing = true
+        ws.maximumMessageSize = 16 << 20
+        params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
+        let l = try NWListener(using: params)
+        l.newConnectionHandler = { [weak self] c in self?.accept(c) }
+        l.start(queue: queue)
+        listener = l
+    }
+
+    private func setClient(_ v: Bool) {
+        lock.lock(); _hasClient = v; lock.unlock()
+        onClientChange?(v)
+    }
+
+    private func accept(_ c: NWConnection) {
+        // One client at a time: a new one replaces the old one.
+        connection?.cancel()
+        connection = c
+        c.stateUpdateHandler = { [weak self, weak c] state in
+            guard let self, let c else { return }
+            switch state {
+            case .ready:
+                self.setClient(true)
+                self.onConnect?()
+            case .failed, .cancelled:
+                if self.connection === c { self.connection = nil; self.setClient(false) }
+            default:
+                break
+            }
+        }
+        c.start(queue: queue)
+        receive(c)
+    }
+
+    /// Incoming messages are ignored; the loop only keeps the connection alive.
+    private func receive(_ c: NWConnection) {
+        c.receiveMessage { [weak self] _, _, _, error in
+            if error == nil { self?.receive(c) }
+        }
+    }
+
+    func send(_ data: Data, text: Bool, completion: @escaping () -> Void) {
+        queue.async {
+            guard let c = self.connection else { completion(); return }
+            let meta = NWProtocolWebSocket.Metadata(opcode: text ? .text : .binary)
+            let ctx = NWConnection.ContentContext(identifier: "msg", metadata: [meta])
+            c.send(content: data, contentContext: ctx, isComplete: true, completion: .contentProcessed { _ in completion() })
+        }
+    }
+}

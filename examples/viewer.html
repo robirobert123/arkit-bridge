@@ -1,0 +1,74 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ARKit Bridge viewer</title>
+<style>
+  body{margin:0;background:#111;color:#ddd;font:14px system-ui;display:flex;gap:16px;padding:16px;align-items:flex-start}
+  canvas{background:#000;max-height:90vh}
+  pre{margin:0;white-space:pre-wrap}
+</style>
+<canvas id="color"></canvas>
+<div>
+  <canvas id="depth"></canvas>
+  <pre id="info">connecting to ws://localhost:8765 (run: iproxy 8765 8765)…</pre>
+</div>
+<script type="module">
+// Minimal client for the ARKit Bridge protocol (see README). Shows the camera image
+// rotated to portrait, the projected body joints, and the LiDAR depth map.
+const color = document.getElementById('color'), cctx = color.getContext('2d');
+const depth = document.getElementById('depth'), dctx = depth.getContext('2d');
+const info = document.getElementById('info');
+let hello = null, meta = null, frames = 0, t0 = performance.now(), fps = 0;
+
+function connect(){
+  const ws = new WebSocket('ws://localhost:8765');
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = e => typeof e.data === 'string' ? onText(JSON.parse(e.data)) : onBinary(e.data);
+  ws.onclose = () => { info.textContent = 'disconnected, retrying…'; setTimeout(connect, 1000); };
+}
+
+function onText(m){
+  if (m.type === 'hello') hello = m;
+  if (m.type === 'frame') meta = m;
+}
+
+async function onBinary(buf){
+  const v = new DataView(buf);
+  const kind = v.getUint8(0), w = v.getUint32(4, true), h = v.getUint32(8, true);
+  const payload = buf.slice(20);
+  if (kind === 1) await drawColor(payload, w, h);
+  if (kind === 2) drawDepth(new Uint16Array(payload), w, h);
+}
+
+async function drawColor(jpeg, w, h){
+  const img = await createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }));
+  // The sensor image is landscape; turn it 90° clockwise for a phone held upright.
+  color.width = h; color.height = w;
+  cctx.save(); cctx.translate(h, 0); cctx.rotate(Math.PI / 2); cctx.drawImage(img, 0, 0); cctx.restore();
+  if (meta?.body) {
+    const sx = w / meta.image[0], sy = h / meta.image[1];
+    cctx.fillStyle = '#ff5a1f';
+    for (const [, , , u, vv, tracked] of meta.body.joints) {
+      if (!tracked) continue;
+      const x = u * sx, y = vv * sy;            // landscape pixel → rotated canvas
+      cctx.beginPath(); cctx.arc(h - y, x, 4, 0, Math.PI * 2); cctx.fill();
+    }
+  }
+  frames++;
+  const dt = performance.now() - t0;
+  if (dt > 1000) { fps = Math.round(frames * 1000 / dt); frames = 0; t0 = performance.now(); }
+  info.textContent = `fps ${fps}\nsensors: ${hello?.semantics?.join(', ') || '-'}\nbody: ${meta?.body ? (meta.body.tracked ? 'tracked' : 'lost') : 'none'}\ntracking: ${meta?.tracking}`;
+}
+
+function drawDepth(mm, w, h){
+  depth.width = h; depth.height = w;
+  const out = dctx.createImageData(h, w);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const d = mm[y * w + x], g = d ? 255 - Math.min(255, d / 5000 * 255) : 0;   // 0–5 m, near = bright
+    const i = (x * h + (h - 1 - y)) * 4;
+    out.data[i] = out.data[i + 1] = out.data[i + 2] = g; out.data[i + 3] = 255;
+  }
+  dctx.putImageData(out, 0, 0);
+}
+
+connect();
+</script>
