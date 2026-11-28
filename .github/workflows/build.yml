@@ -1,0 +1,36 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Xcode version
+        run: xcodebuild -version
+      # Built without a signature: you sign it on your own computer with your own Apple account.
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project ArkitBridge.xcodeproj -target ArkitBridge -configuration Release -sdk iphoneos \
+            SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package .ipa
+        run: |
+          mkdir Payload
+          cp -R build/Release-iphoneos/ArkitBridge.app Payload/
+          zip -qry ArkitBridge-unsigned.ipa Payload
+          shasum -a 256 ArkitBridge-unsigned.ipa | tee ArkitBridge-unsigned.ipa.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ArkitBridge-unsigned-ipa
+          path: |
+            ArkitBridge-unsigned.ipa
+            ArkitBridge-unsigned.ipa.sha256
+          retention-days: 30
