@@ -22,7 +22,7 @@ Built for iPhones with LiDAR (Pro models). No third-party code in the app: only 
 
 ARKit cannot give the 3D skeleton and LiDAR depth at the same time on current iPhones, so the app has two modes (switch in the app, or send the text message `{"type":"mode","mode":"lidar"}` / `"body"`; a new `hello` follows):
 - `body` (default): 3D skeleton (`body`), camera image.
-- `lidar`: LiDAR depth (`kind 2`, smoothed when available), person segmentation (`kind 3`) and the 2D skeleton: `"body2D":{"joints":[[u,v,tracked], …]}` in pixels of the full-resolution image (`[-1,-1,0]` for joints ARKit cannot see), names in `jointNames2D`.
+- `lidar`: LiDAR depth (`kind 2`, smoothed when available, 256×192) and person segmentation (`kind 3`, 256×192), ~60/s each on an iPhone 16 Pro Max. ARKit does not accept body detection together with person segmentation, so there `body2D` is not sent; on devices that accept both it is `"body2D":{"joints":[[u,v,tracked], …]}` in pixels of the full-resolution image (`[-1,-1,0]` for joints ARKit cannot see), names in `jointNames2D`. Use your own 2D pose model (e.g. MediaPipe) and read each joint's depth from `kind 2`.
 
 The `hello` lists the active `mode` and the `semantics` the device accepted.
 
