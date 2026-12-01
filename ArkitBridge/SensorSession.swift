@@ -228,7 +228,7 @@ final class SensorSession: NSObject, ARSessionDelegate {
             }
             m["body"] = [
                 "tracked": body.isTracked,
-                "scale": Double(body.estimatedScaleFactor),
+                "scale": Self.r(Float(body.estimatedScaleFactor)),
                 "root": Self.flat(world),
                 "joints": joints,
             ]
@@ -237,15 +237,19 @@ final class SensorSession: NSObject, ARSessionDelegate {
             // 2D skeleton (lidar mode): pixel coords in the full-resolution landscapeRight image, as for the 3D joints.
             let sk = body2D.skeleton
             m["body2D"] = [
-                "joints": sk.jointLandmarks.enumerated().map { i, p in
-                    [Self.r(p.x * Float(res.width)), Self.r(p.y * Float(res.height)), sk.isJointTracked(i) ? 1 : 0]
+                // Joints ARKit cannot see come as NaN: sent as (-1, -1), not tracked.
+                "joints": sk.jointLandmarks.enumerated().map { i, p -> [Double] in
+                    guard p.x.isFinite, p.y.isFinite else { return [-1, -1, 0] }
+                    return [Self.r(p.x * Float(res.width)), Self.r(p.y * Float(res.height)), sk.isJointTracked(i) ? 1 : 0]
                 },
             ]
         }
         return (try? JSONSerialization.data(withJSONObject: m)) ?? Data()
     }
 
-    private static func r(_ v: Float) -> Double { (Double(v) * 10000).rounded() / 10000 }
+    // JSONSerialization raises an Objective-C exception (not catchable with try?) on NaN/Infinity, which aborts the
+    // app; ARKit returns NaN for joints it cannot see. Non-finite values are sent as 0.
+    private static func r(_ v: Float) -> Double { v.isFinite ? (Double(v) * 10000).rounded() / 10000 : 0 }
     private static func flat(_ m: simd_float4x4) -> [Double] { [m.columns.0, m.columns.1, m.columns.2, m.columns.3].flatMap { [r($0.x), r($0.y), r($0.z), r($0.w)] } }
     private static func flat(_ m: simd_float3x3) -> [Double] { [m.columns.0, m.columns.1, m.columns.2].flatMap { [r($0.x), r($0.y), r($0.z)] } }
 
