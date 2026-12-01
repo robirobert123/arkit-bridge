@@ -23,6 +23,7 @@ fi
 echo "team: $TEAM   bundle id: $BUNDLE_ID"
 
 say "Looking for the iPhone"
+mkdir -p build
 xcrun devicectl list devices --json-output "$OUT.devices.json" >/dev/null 2>&1 || true
 if [ -z "${DEVICE:-}" ]; then
   DEVICE=$(/usr/bin/python3 - "$OUT.devices.json" <<'PY' 2>/dev/null || true
@@ -40,8 +41,9 @@ echo "device: $DEVICE"
 
 say "Building and signing (the first time Xcode creates the certificate and the profile)"
 mkdir -p "$OUT"
-xcodebuild -project ArkitBridge.xcodeproj -target ArkitBridge -configuration Debug -sdk iphoneos \
-  SYMROOT="$PWD/$OUT" -allowProvisioningUpdates \
+# -scheme + -destination + device registration: a free account needs the iPhone registered to get a profile.
+xcodebuild -project ArkitBridge.xcodeproj -scheme ArkitBridge -configuration Debug -destination "id=$DEVICE" \
+  SYMROOT="$PWD/$OUT" -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
   CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$TEAM" PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
   build | tail -20
 APP="$OUT/Debug-iphoneos/ArkitBridge.app"
