@@ -62,10 +62,16 @@ final class BridgeServer {
         receive(c)
     }
 
-    /// Incoming messages are commands; the loop also keeps the connection alive.
+    /// Incoming messages are commands; the loop also notices when the computer goes away.
+    /// A close frame, an error or an empty completed read means the peer is gone: cancel the connection, so the
+    /// state handler clears the client (a dead connection kept as "current" swallowed every frame after it).
     private func receive(_ c: NWConnection) {
-        c.receiveMessage { [weak self] data, _, _, error in
-            guard error == nil else { return }
+        c.receiveMessage { [weak self] data, ctx, isComplete, error in
+            let meta = ctx?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            if error != nil || meta?.opcode == .close || (data == nil && isComplete && meta == nil) {
+                c.cancel()
+                return
+            }
             if let data, !data.isEmpty, data.count < 4096 { self?.onMessage?(data) }
             self?.receive(c)
         }

@@ -24,6 +24,7 @@ final class SensorSession: NSObject, ARSessionDelegate {
     private let encodeQueue = DispatchQueue(label: "bridge.encode")
     private let busyLock = NSLock()
     private var busy = false
+    private var busySince = 0.0
     private var sent = 0
     private var t0 = CACurrentMediaTime()
     private var lastBody = false
@@ -103,8 +104,11 @@ final class SensorSession: NSObject, ARSessionDelegate {
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         guard server.hasClient else { return }
         busyLock.lock()
-        if busy { busyLock.unlock(); return }      // drop frames while the previous one is still being sent
+        // Drop frames while the previous one is still being sent. If a send never completes (the computer went away
+        // mid-send), give up on it after 1 s instead of staying silent forever.
+        if busy && CACurrentMediaTime() - busySince < 1 { busyLock.unlock(); return }
         busy = true
+        busySince = CACurrentMediaTime()
         busyLock.unlock()
 
         let body = frame.anchors.compactMap { $0 as? ARBodyAnchor }.first
