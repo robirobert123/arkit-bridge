@@ -18,6 +18,14 @@ Built for iPhones with LiDAR (Pro models). No third-party code in the app: only 
    - `kind 2`: LiDAR depth, `uint16` millimeters, 0 = no data (256×192).
    - `kind 3`: person segmentation, one byte per pixel, 0 = background, 255 = person.
 
+### Modes
+
+ARKit cannot give the 3D skeleton and LiDAR depth at the same time on current iPhones, so the app has two modes (switch in the app, or send the text message `{"type":"mode","mode":"lidar"}` / `"body"`; a new `hello` follows):
+- `body` (default): 3D skeleton (`body`), camera image.
+- `lidar`: LiDAR depth (`kind 2`, smoothed when available), person segmentation (`kind 3`) and the 2D skeleton: `"body2D":{"joints":[[u,v,tracked], …]}` in pixels of the full-resolution image, names in `jointNames2D`.
+
+The `hello` lists the active `mode` and the `semantics` the device accepted.
+
 On connect, the app first sends `{"type":"hello","protocol":1,"jointNames":[…],"semantics":[…]}`. Frames are dropped rather than queued if the computer reads too slowly, so latency stays low.
 
 ## Privacy

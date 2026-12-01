@@ -2,11 +2,15 @@ import ARKit
 import CoreImage
 import UIKit
 
-/// Runs ARKit body tracking and streams each frame to the connected client:
+/// Runs ARKit and streams each frame to the connected client:
 /// one JSON text message (camera, body joints) followed by binary messages
 /// (JPEG color image, LiDAR depth in millimeters, person segmentation).
+/// Two modes, because ARKit cannot give everything at once:
+/// - `body`  (default): ARBodyTrackingConfiguration, 3D skeleton; on current iPhones no depth or segmentation.
+/// - `lidar`: ARWorldTrackingConfiguration with LiDAR depth, person segmentation and the 2D body skeleton.
 final class SensorSession: NSObject, ARSessionDelegate {
     enum Kind: UInt8 { case jpeg = 1, depthMM = 2, segmentation = 3 }
+    enum Mode: String, CaseIterable { case body, lidar }
 
     let session = ARSession()
     let server: BridgeServer
@@ -24,6 +28,7 @@ final class SensorSession: NSObject, ARSessionDelegate {
     private var t0 = CACurrentMediaTime()
     private var lastBody = false
     private(set) var semantics: [String] = []
+    private(set) var mode: Mode = .body
 
     init(server: BridgeServer) {
         self.server = server
@@ -32,33 +37,57 @@ final class SensorSession: NSObject, ARSessionDelegate {
         session.delegateQueue = DispatchQueue(label: "bridge.ar")
     }
 
-    func start() {
-        guard ARBodyTrackingConfiguration.isSupported else {
-            onStatus?("Body tracking is not supported on this device")
-            return
+    func start() { setMode(.body) }
+
+    /// Switches the ARKit configuration; the client gets a new hello saying what is available now.
+    func setMode(_ m: Mode) {
+        var found: [String] = []
+        let config: ARConfiguration
+        switch m {
+        case .body:
+            guard ARBodyTrackingConfiguration.isSupported else { onStatus?("Body tracking is not supported on this device"); return }
+            let c = ARBodyTrackingConfiguration()
+            c.automaticSkeletonScaleEstimationEnabled = true
+            Self.addSupported([(.sceneDepth, "sceneDepth"), (.personSegmentationWithDepth, "personSegmentationWithDepth")],
+                              to: c, supports: ARBodyTrackingConfiguration.supportsFrameSemantics, names: &found)
+            config = c
+        case .lidar:
+            let c = ARWorldTrackingConfiguration()
+            Self.addSupported([(.sceneDepth, "sceneDepth"), (.smoothedSceneDepth, "smoothedSceneDepth"),
+                               (.personSegmentationWithDepth, "personSegmentationWithDepth"), (.bodyDetection, "bodyDetection")],
+                              to: c, supports: ARWorldTrackingConfiguration.supportsFrameSemantics, names: &found)
+            config = c
         }
-        let config = ARBodyTrackingConfiguration()
-        config.automaticSkeletonScaleEstimationEnabled = true
-        // Ask for as many sensors as the device allows in this configuration.
-        let wanted: [(ARConfiguration.FrameSemantics, String)] = [(.sceneDepth, "sceneDepth"), (.personSegmentationWithDepth, "personSegmentationWithDepth")]
-        let all = wanted.reduce(into: ARConfiguration.FrameSemantics()) { $0.insert($1.0) }
-        if ARBodyTrackingConfiguration.supportsFrameSemantics(all) {
-            config.frameSemantics.formUnion(all)
-            semantics = wanted.map(\.1)
-        } else {
-            for (s, name) in wanted where ARBodyTrackingConfiguration.supportsFrameSemantics(s) {
-                config.frameSemantics.insert(s); semantics.append(name); break
-            }
+        mode = m
+        semantics = found
+        session.run(config, options: [.resetTracking, .removeExistingAnchors])
+        onStatus?("Mode \(m.rawValue): " + (found.isEmpty ? "camera only" : found.joined(separator: " + ")))
+    }
+
+    /// Adds each wanted frame semantic only if the device supports it together with the ones already added.
+    private static func addSupported(_ wanted: [(ARConfiguration.FrameSemantics, String)], to c: ARConfiguration,
+                                     supports: (ARConfiguration.FrameSemantics) -> Bool, names: inout [String]) {
+        for (s, name) in wanted where supports(c.frameSemantics.union(s)) {
+            c.frameSemantics.insert(s); names.append(name)
         }
-        session.run(config)
-        onStatus?("Running: " + (semantics.isEmpty ? "body tracking" : "body tracking + " + semantics.joined(separator: " + ")))
+    }
+
+    /// {"type":"mode","mode":"lidar"|"body"} from the computer.
+    func handleCommand(_ data: Data) -> Bool {
+        guard let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              j["type"] as? String == "mode", let name = j["mode"] as? String, let m = Mode(rawValue: name) else { return false }
+        DispatchQueue.main.async { self.setMode(m) }
+        return true
     }
 
     func helloMessage() -> Data {
         let hello: [String: Any] = [
             "type": "hello",
             "protocol": 1,
+            "mode": mode.rawValue,
+            "modes": Mode.allCases.map(\.rawValue),
             "jointNames": ARSkeletonDefinition.defaultBody3D.jointNames,
+            "jointNames2D": ARSkeletonDefinition.defaultBody2D.jointNames,
             "semantics": semantics,
             "imageOrientation": "landscapeRight",
         ]
@@ -79,12 +108,12 @@ final class SensorSession: NSObject, ARSessionDelegate {
         busyLock.unlock()
 
         let body = frame.anchors.compactMap { $0 as? ARBodyAnchor }.first
-        let meta = metadata(frame, body)
+        let meta = metadata(frame, body, frame.detectedBody)
         let pixel = frame.capturedImage
-        let depth = frame.sceneDepth?.depthMap ?? frame.estimatedDepthData
+        let depth = frame.smoothedSceneDepth?.depthMap ?? frame.sceneDepth?.depthMap ?? frame.estimatedDepthData
         let seg = frame.segmentationBuffer
         let t = frame.timestamp
-        let tracked = body?.isTracked ?? false
+        let tracked = body?.isTracked ?? (frame.detectedBody != nil)
 
         encodeQueue.async { [weak self] in
             guard let self else { return }
@@ -169,7 +198,7 @@ final class SensorSession: NSObject, ARSessionDelegate {
 
     // MARK: Metadata
 
-    private func metadata(_ frame: ARFrame, _ body: ARBodyAnchor?) -> Data {
+    private func metadata(_ frame: ARFrame, _ body: ARBodyAnchor?, _ body2D: ARBody2D?) -> Data {
         let cam = frame.camera
         let res = cam.imageResolution
         var m: [String: Any] = [
@@ -192,13 +221,25 @@ final class SensorSession: NSObject, ARSessionDelegate {
                 let c = toCamera * w.columns.3
                 let uv = cam.projectPoint(p, orientation: .landscapeRight, viewportSize: res)
                 // camera space (meters, x right, y up, -z forward), then pixel coords in the full-resolution image
-                joints.append([Self.r(c.x), Self.r(c.y), Self.r(c.z), Self.r(Float(uv.x)), Self.r(Float(uv.y)), skel.isJointTracked(i) ? 1 : 0])
+                // isJointTracked(i) is false for every joint on iOS 26 even while the body is tracked,
+                // so the flag is 1 when either says so (the body flag is also sent separately).
+                let ok = skel.isJointTracked(i) || body.isTracked
+                joints.append([Self.r(c.x), Self.r(c.y), Self.r(c.z), Self.r(Float(uv.x)), Self.r(Float(uv.y)), ok ? 1 : 0])
             }
             m["body"] = [
                 "tracked": body.isTracked,
                 "scale": Double(body.estimatedScaleFactor),
                 "root": Self.flat(world),
                 "joints": joints,
+            ]
+        }
+        if let body2D {
+            // 2D skeleton (lidar mode): pixel coords in the full-resolution landscapeRight image, as for the 3D joints.
+            let sk = body2D.skeleton
+            m["body2D"] = [
+                "joints": sk.jointLandmarks.enumerated().map { i, p in
+                    [Self.r(p.x * Float(res.width)), Self.r(p.y * Float(res.height)), sk.isJointTracked(i) ? 1 : 0]
+                },
             ]
         }
         return (try? JSONSerialization.data(withJSONObject: m)) ?? Data()

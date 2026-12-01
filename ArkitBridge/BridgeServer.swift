@@ -7,6 +7,8 @@ final class BridgeServer {
     let port: UInt16
     var onConnect: (() -> Void)?
     var onClientChange: ((Bool) -> Void)?
+    /// Text messages from the computer (JSON commands, e.g. {"type":"mode","mode":"lidar"}).
+    var onMessage: ((Data) -> Void)?
 
     private let queue = DispatchQueue(label: "bridge.server")
     private var listener: NWListener?
@@ -60,10 +62,12 @@ final class BridgeServer {
         receive(c)
     }
 
-    /// Incoming messages are ignored; the loop only keeps the connection alive.
+    /// Incoming messages are commands; the loop also keeps the connection alive.
     private func receive(_ c: NWConnection) {
-        c.receiveMessage { [weak self] _, _, _, error in
-            if error == nil { self?.receive(c) }
+        c.receiveMessage { [weak self] data, _, _, error in
+            guard error == nil else { return }
+            if let data, !data.isEmpty, data.count < 4096 { self?.onMessage?(data) }
+            self?.receive(c)
         }
     }
 
