@@ -5,7 +5,14 @@ struct ArkitBridgeApp: App {
     @StateObject private var model = AppModel()
 
     var body: some Scene {
-        WindowGroup { ContentView().environmentObject(model) }
+        WindowGroup {
+            ContentView().environmentObject(model)
+                // Keep the screen on while the app is in front: iOS suspends it on auto-lock and the USB stream stops.
+                // Set again on every activation, since the call in init can come before the scene exists.
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                    UIApplication.shared.isIdleTimerDisabled = true
+                }
+        }
     }
 }
 
