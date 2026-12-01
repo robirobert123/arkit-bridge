@@ -28,6 +28,10 @@ The server listens on the phone's loopback interface only (`127.0.0.1:8765`), so
 
 GitHub Actions builds an unsigned `ArkitBridge-unsigned.ipa` on every push (see `.github/workflows/build.yml`); download it from the run's artifacts. Locally on a Mac: open `ArkitBridge.xcodeproj` in Xcode 16+.
 
+## Install from a Mac
+
+Sign in once in Xcode (Settings → Accounts → + → Apple ID; a free account works), plug in the iPhone, then run `./mac/install.sh`. It builds, signs with your Personal Team, installs and launches the app. Free accounts: re-run it every 7 days.
+
 ## Install without a Mac
 
 Sign the `.ipa` with your own Apple account using an open-source sideloader, for example [Impactor](https://github.com/claration/impactor) (`plumesign`), which runs on Linux, Windows and macOS. With a free account the app must be re-signed every 7 days. Use a dedicated Apple account for this.
