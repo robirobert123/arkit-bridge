@@ -101,8 +101,33 @@ final class SensorSession: NSObject, ARSessionDelegate {
         onStatus?("AR error: \(error.localizedDescription)")
     }
 
+    // Stall watchdog: with a client connected, frames must keep going out. If none went out for 3 s while ARKit
+    // keeps delivering, drop the client (it reconnects); if ARKit itself stopped for 3 s, restart the configuration.
+    private var lastSent = CACurrentMediaTime()
+    private var lastFrame = CACurrentMediaTime()
+    private lazy var watchdog: DispatchSourceTimer = {
+        let t = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "bridge.watchdog"))
+        t.schedule(deadline: .now() + 3, repeating: 1)
+        t.setEventHandler { [weak self] in
+            guard let self, self.server.hasClient else { return }
+            let now = CACurrentMediaTime()
+            if now - self.lastFrame > 3 {
+                self.lastFrame = now
+                DispatchQueue.main.async { self.setMode(self.mode) }
+            } else if now - self.lastSent > 3 {
+                self.lastSent = now
+                self.busyLock.lock(); self.busy = false; self.busyLock.unlock()
+                self.server.dropClient()
+            }
+        }
+        return t
+    }()
+    private var watchdogStarted = false
+
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard server.hasClient else { return }
+        lastFrame = CACurrentMediaTime()
+        if !watchdogStarted { watchdogStarted = true; watchdog.resume() }
+        guard server.hasClient else { lastSent = lastFrame; return }
         busyLock.lock()
         // Drop frames while the previous one is still being sent. If a send never completes (the computer went away
         // mid-send), give up on it after 1 s instead of staying silent forever.
@@ -127,6 +152,7 @@ final class SensorSession: NSObject, ARSessionDelegate {
             if let seg, let s = Self.bytes8(seg) { messages.append((self.packet(.segmentation, s.1, s.2, t, s.0), false)) }
             self.sendAll(messages[...]) {
                 self.busyLock.lock(); self.busy = false; self.busyLock.unlock()
+                self.lastSent = CACurrentMediaTime()
                 self.countFrame(tracked)
             }
         }

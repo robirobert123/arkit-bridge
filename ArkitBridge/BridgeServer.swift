@@ -33,8 +33,18 @@ final class BridgeServer {
         params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
         let l = try NWListener(using: params)
         l.newConnectionHandler = { [weak self] c in self?.accept(c) }
+        // If the listener dies (iOS can fail it after suspension or many rapid connections), start a new one.
+        l.stateUpdateHandler = { [weak self, weak l] state in
+            guard let self, let l else { return }
+            if case .failed = state { l.cancel(); self.queue.asyncAfter(deadline: .now() + 0.5) { try? self.start() } }
+        }
         l.start(queue: queue)
         listener = l
+    }
+
+    /// Drops the current client (it reconnects on its own). Used by the stall watchdog.
+    func dropClient() {
+        queue.async { self.connection?.cancel() }
     }
 
     private func setClient(_ v: Bool) {
